@@ -1,5 +1,13 @@
 # Changelog
 
+## 58.0.29
+
+### Patch Changes
+
+- Handle `export { loader }`, `export { getData as loader }`, and `export { loader } from './file'` in Expo Router routes. Keep the exported helpers that a loader uses in loader bundles. ([#55275](https://github.com/expo/expo/pull/55275) by [@hassankhan](https://github.com/hassankhan))
+- Updated dependencies.
+  - @expo/config@58.0.14
+
 ## 58.0.28
 
 ### Patch Changes

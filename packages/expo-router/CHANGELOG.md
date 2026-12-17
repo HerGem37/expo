@@ -1,5 +1,9 @@
 # Changelog
 
+## 58.1.2
+
+No changes in this release.
+
 ## 58.1.1
 
 ### Patch Changes

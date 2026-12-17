@@ -8,6 +8,7 @@
 #import <ExpoModulesCore/ExpoSwiftUIViewObjC.h>
 #import <ExpoModulesCore/NewComponentRegistry.h>
 #import <ExpoModulesCore/NewViewProps.h>
+#import <ExpoModulesCore/NewViewShadowNode.h>
 
 #include <memory>
 #include <string>
@@ -56,6 +57,24 @@ namespace views = expo::views;
 @end
 
 @implementation MeasuredNativeViewObjC
+@end
+
+/**
+ The component view of a view that reports its intrinsic content size.
+ */
+@interface SelfSizingNativeViewObjC : ExpoNativeViewObjC
+@end
+
+@implementation SelfSizingNativeViewObjC
+@end
+
+/**
+ The component view of a view that has a measure function and reports its intrinsic content size.
+ */
+@interface MeasuredSelfSizingNativeViewObjC : ExpoNativeViewObjC
+@end
+
+@implementation MeasuredSelfSizingNativeViewObjC
 @end
 
 /**
@@ -254,7 +273,8 @@ TestShadowNode createShadowNode(const react::ComponentDescriptorProvider &provid
                                 makePropsDecoder:^{ return [NewObjectViewPropsDecoder new]; }
                                   measureContent:^CGSize(const void *, CGSize, CGFloat) {
                                     return CGSizeMake(10, 10);
-                                  }];
+                                  }
+                     reportsIntrinsicContentSize:NO];
   auto contextContainer = std::make_shared<react::ContextContainer>();
   auto makeDescriptor = [&](Class viewClass) {
     auto provider = views::componentDescriptorProvider(viewClass);
@@ -318,7 +338,8 @@ TestShadowNode createShadowNode(const react::ComponentDescriptorProvider &provid
                                 makePropsDecoder:^{ return [NewObjectViewPropsDecoder new]; }
                                   measureContent:^CGSize(const void *, CGSize, CGFloat) {
                                     return *measuredSize;
-                                  }];
+                                  }
+                     reportsIntrinsicContentSize:NO];
   auto contextContainer = std::make_shared<react::ContextContainer>();
   auto provider = views::componentDescriptorProvider([SizedNativeViewObjC class]);
   auto descriptor = provider.constructor(react::ComponentDescriptorParameters{
@@ -348,6 +369,79 @@ TestShadowNode createShadowNode(const react::ComponentDescriptorProvider &provid
   auto finiteSize = measure(CGSizeMake(NAN, INFINITY), {.width = 100, .height = INFINITY});
   XCTAssertEqual(finiteSize.width, 10);
   XCTAssertEqual(finiteSize.height, 10);
+}
+
+- (void)testOnlyANewIntrinsicContentSizeDirtiesTheMeasurementOfASelfSizingView
+{
+  [ExpoNativeViewObjC registerComponentViewClass:[SelfSizingNativeViewObjC class]
+                                   componentName:@"SelfSizingNativeViewObjC"
+                                makePropsDecoder:^{ return [NewObjectViewPropsDecoder new]; }
+                                  measureContent:nil
+                     reportsIntrinsicContentSize:YES];
+  auto contextContainer = std::make_shared<react::ContextContainer>();
+  auto provider = views::componentDescriptorProvider([SelfSizingNativeViewObjC class]);
+  auto descriptor = provider.constructor(react::ComponentDescriptorParameters{
+    .eventDispatcher = {},
+    .contextContainer = contextContainer,
+    .flavor = provider.flavor,
+  });
+  react::PropsParserContext context{-1, *contextContainer};
+  auto props = descriptor->cloneProps(context, nullptr, react::RawProps());
+  auto family = descriptor->createFamily({.tag = 1, .surfaceId = 1, .instanceHandle = nullptr});
+  auto initialState = descriptor->createInitialState(props, family);
+  XCTAssertTrue(initialState != nullptr);
+
+  auto node = descriptor->createShadowNode({.props = props, .state = initialState}, family);
+  XCTAssertTrue(node->getTraits().check(react::ShadowNodeTraits::Trait::MeasurableYogaNode));
+  XCTAssertTrue(node->getTraits().check(react::ShadowNodeTraits::Trait::LeafYogaNode));
+
+  auto layoutSize = [](const std::shared_ptr<react::ShadowNode> &node) {
+    auto &layoutableNode = static_cast<react::LayoutableShadowNode &>(*node);
+    layoutableNode.layoutTree(
+      react::LayoutContext{}, react::LayoutConstraints{.maximumSize = {.width = 100, .height = 100}}
+    );
+    return layoutableNode.getLayoutMetrics().frame.size;
+  };
+  auto cloneWithIntrinsicContentSize = [&](const react::ShadowNode &source, react::Size size) {
+    auto data = std::make_shared<const views::NewViewState>(views::NewViewState{.intrinsicContentSize = size});
+    return descriptor->cloneShadowNode(source, {.state = descriptor->createState(*family, data)});
+  };
+  auto isLayoutClean = [](const std::shared_ptr<react::ShadowNode> &node) {
+    return static_cast<const react::LayoutableShadowNode &>(*node).getIsLayoutClean();
+  };
+
+  // Before the view reports its size, the size is 0.
+  XCTAssertTrue(layoutSize(node) == (react::Size{.width = 0, .height = 0}));
+
+  auto sizedNode = cloneWithIntrinsicContentSize(*node, {.width = 40, .height = 20});
+  XCTAssertFalse(isLayoutClean(sizedNode));
+  XCTAssertTrue(layoutSize(sizedNode) == (react::Size{.width = 40, .height = 20}));
+
+  // The same size in a new state keeps the measured size.
+  XCTAssertTrue(isLayoutClean(cloneWithIntrinsicContentSize(*sizedNode, {.width = 40, .height = 20})));
+}
+
+- (void)testAViewWithAMeasureFunctionGetsNoStateForItsIntrinsicContentSize
+{
+  [ExpoNativeViewObjC registerComponentViewClass:[MeasuredSelfSizingNativeViewObjC class]
+                                   componentName:@"MeasuredSelfSizingNativeViewObjC"
+                                makePropsDecoder:^{ return [NewObjectViewPropsDecoder new]; }
+                                  measureContent:^CGSize(const void *, CGSize, CGFloat) {
+                                    return CGSizeMake(10, 10);
+                                  }
+                     reportsIntrinsicContentSize:YES];
+  auto contextContainer = std::make_shared<react::ContextContainer>();
+  auto provider = views::componentDescriptorProvider([MeasuredSelfSizingNativeViewObjC class]);
+  auto descriptor = provider.constructor(react::ComponentDescriptorParameters{
+    .eventDispatcher = {},
+    .contextContainer = contextContainer,
+    .flavor = provider.flavor,
+  });
+  react::PropsParserContext context{-1, *contextContainer};
+  auto props = descriptor->cloneProps(context, nullptr, react::RawProps());
+  auto family = descriptor->createFamily({.tag = 1, .surfaceId = 1, .instanceHandle = nullptr});
+
+  XCTAssertTrue(descriptor->createInitialState(props, family) == nullptr);
 }
 
 @end

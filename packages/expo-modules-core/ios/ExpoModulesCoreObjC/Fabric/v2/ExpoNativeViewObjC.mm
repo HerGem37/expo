@@ -13,6 +13,7 @@
 
 #import <objc/runtime.h>
 
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -28,6 +29,15 @@ namespace {
  The number of `performWithSynchronousEvents:` calls that run on the current thread.
  */
 thread_local int synchronousViewEventsDepth = 0;
+
+/**
+ Returns the dimension of an intrinsic content size for Yoga: a dimension without an intrinsic size
+ (`UIViewNoIntrinsicMetric`) and a dimension that isn't finite are 0.
+ */
+float yogaDimension(CGFloat dimension)
+{
+  return std::isfinite(dimension) && dimension > 0 ? static_cast<float>(dimension) : 0;
+}
 
 /**
  Decodes no props. The flavor of a class that wasn't registered with a decoder gets it, so Fabric can
@@ -77,7 +87,8 @@ std::shared_ptr<const views::NewComponentFlavor> makeComponentFlavor(
   Class viewClass,
   std::string name,
   std::shared_ptr<const views::NewPropsDecoder> decoder,
-  EXViewMeasureContentBlock _Nullable measureContent = nil
+  EXViewMeasureContentBlock _Nullable measureContent = nil,
+  bool reportsIntrinsicContentSize = false
 )
 {
   // SwiftUI renders the children of these views and places the views.
@@ -87,6 +98,7 @@ std::shared_ptr<const views::NewComponentFlavor> makeComponentFlavor(
     .decoder = std::move(decoder),
     .keepsDirectChildren = isSwiftUIView,
     .hasZeroContentOrigin = isSwiftUIView,
+    .reportsIntrinsicContentSize = reportsIntrinsicContentSize,
   };
   if (measureContent != nil) {
     flavor.measureContent = [measureContent](
@@ -136,6 +148,8 @@ react::ComponentDescriptorProvider componentDescriptorProvider(Class viewClass)
 @implementation ExpoNativeViewObjC {
   // Guards `_eventEmitter`: Fabric sets it on the main thread, and events can be dispatched from any thread.
   std::mutex _eventEmitterMutex;
+  // The state of the shadow node. Only the views whose flavor reports the intrinsic content size have it.
+  std::shared_ptr<const views::NewViewShadowNode::ConcreteState> _state;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame
@@ -166,6 +180,11 @@ react::ComponentDescriptorProvider componentDescriptorProvider(Class viewClass)
   [super updateEventEmitter:eventEmitter];
 }
 
+- (void)updateState:(const react::State::Shared &)state oldState:(const react::State::Shared &)oldState
+{
+  _state = std::static_pointer_cast<const views::NewViewShadowNode::ConcreteState>(state);
+}
+
 - (void)updateLayoutMetrics:(const react::LayoutMetrics &)layoutMetrics
            oldLayoutMetrics:(const react::LayoutMetrics &)oldLayoutMetrics
 {
@@ -190,6 +209,48 @@ react::ComponentDescriptorProvider componentDescriptorProvider(Class viewClass)
     const auto &props = static_cast<const views::NewViewProps &>(*_props);
     [self updateDecodedProps:props.decodedProps.get()];
   }
+  // The props are applied, so the intrinsic content size is current. A new view gets its first state here.
+  if (updateMask & RNComponentViewUpdateMaskState) {
+    [self reportIntrinsicContentSize];
+  }
+}
+
+#pragma mark - Intrinsic content size
+
+- (void)invalidateIntrinsicContentSize
+{
+  [super invalidateIntrinsicContentSize];
+  [self reportIntrinsicContentSize];
+}
+
+/**
+ Sends the intrinsic content size of the view to the state of its shadow node, so Yoga measures the view with it. Does
+ nothing for a view without a state, which Yoga doesn't measure with it.
+ */
+- (void)reportIntrinsicContentSize
+{
+  if (!_state) {
+    return;
+  }
+  RCTAssertMainQueue();
+
+  const CGSize size = self.intrinsicContentSize;
+  const react::Size intrinsicContentSize{.width = yogaDimension(size.width), .height = yogaDimension(size.height)};
+
+  if (_state->getData().intrinsicContentSize == intrinsicContentSize) {
+    return;
+  }
+  _state->updateState(
+    [intrinsicContentSize](const views::NewViewState &oldData) -> views::NewViewShadowNode::ConcreteState::SharedData {
+      // Returning `nullptr` cancels the update, so an update that an earlier one already made doesn't commit.
+      if (oldData.intrinsicContentSize == intrinsicContentSize) {
+        return nullptr;
+      }
+      return std::make_shared<const views::NewViewState>(
+        views::NewViewState{.intrinsicContentSize = intrinsicContentSize}
+      );
+    }
+  );
 }
 
 #pragma mark - Methods to override in Swift
@@ -228,13 +289,15 @@ react::ComponentDescriptorProvider componentDescriptorProvider(Class viewClass)
   [self registerComponentViewClass:viewClass
                      componentName:NSStringFromClass(viewClass)
                   makePropsDecoder:^{ return propsDecoder; }
-                    measureContent:nil];
+                    measureContent:nil
+       reportsIntrinsicContentSize:NO];
 }
 
 + (BOOL)registerComponentViewClass:(nonnull Class)viewClass
                      componentName:(nonnull NSString *)componentName
                   makePropsDecoder:(id<EXViewPropsDecoding> _Nonnull (^ _Nonnull)(void))makePropsDecoder
                     measureContent:(nullable EXViewMeasureContentBlock)measureContent
+       reportsIntrinsicContentSize:(BOOL)reportsIntrinsicContentSize
 {
   RCTAssertMainQueue();
 
@@ -247,7 +310,8 @@ react::ComponentDescriptorProvider componentDescriptorProvider(Class viewClass)
     viewClass,
     componentName.UTF8String,
     std::make_shared<views::ObjCPropsDecoder>(makePropsDecoder),
-    measureContent
+    measureContent,
+    reportsIntrinsicContentSize
   );
   [[RCTComponentViewFactory currentComponentViewFactory] registerComponentViewClass:viewClass];
   return YES;

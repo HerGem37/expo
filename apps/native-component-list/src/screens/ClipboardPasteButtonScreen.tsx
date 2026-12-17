@@ -12,6 +12,14 @@ export default function ClipboardPasteButtonScreen() {
   const [textData, setTextData] = React.useState<TextPasteEvent | null>(null);
   const [imageData, setImageData] = React.useState<ImagePasteEvent | null>(null);
 
+  const onPress = (data: TextPasteEvent | ImagePasteEvent) => {
+    if (data.type === 'image') {
+      setImageData(data);
+    } else {
+      setTextData(data);
+    }
+  };
+
   if (!available) {
     return (
       <View style={styles.screen}>
@@ -24,17 +32,9 @@ export default function ClipboardPasteButtonScreen() {
     <ScrollView>
       <View style={styles.screen}>
         <BodyText selectable>Random text you can copy</BodyText>
-        <ClipboardPasteButton
-          imageOptions={{ format: 'png' }}
-          onPress={(data) => {
-            if (data.type === 'image') {
-              setImageData(data);
-            } else {
-              setTextData(data);
-            }
-          }}
-          style={styles.buttonStyle}
-        />
+        <ClipboardPasteButton imageOptions={{ format: 'png' }} onPress={onPress} style={styles.buttonStyle} />
+        <BodyText>Without a size in the style:</BodyText>
+        <ClipboardPasteButton imageOptions={{ format: 'png' }} onPress={onPress} />
         {textData && (
           <View style={styles.sectionContainer}>
             <BodyText style={styles.heading}>Text Paste Result:</BodyText>

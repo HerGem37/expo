@@ -3,15 +3,17 @@
 import ExpoModulesCore
 import UniformTypeIdentifiers
 
-let onClipboardChanged = "onClipboardChanged"
-
+@ExpoModule("ExpoClipboard")
 public class ClipboardModule: Module {
-  public func definition() -> ModuleDefinition {
-    Name("ExpoClipboard")
+  // Pasteboard calls can block, for example until the user answers the paste prompt, so the async functions run
+  // their work on this queue. It is serial, so the work of two calls runs one at a time, in the order of the calls.
+  private let queue = DispatchQueue(label: "expo.modules.clipboard", qos: .userInitiated)
 
-    // MARK: - Strings
+  // MARK: - Strings
 
-    AsyncFunction("getStringAsync") { (options: GetStringOptions) -> String in
+  @JS
+  func getStringAsync(options: GetStringOptions) async throws -> String {
+    return try await runOnQueue {
       switch options.preferredFormat {
       case .plainText:
         return UIPasteboard.general.string ?? ""
@@ -19,8 +21,11 @@ public class ClipboardModule: Module {
         return UIPasteboard.general.html ?? ""
       }
     }
+  }
 
-    AsyncFunction("setStringAsync") { (content: String?, options: SetStringOptions) -> Bool in
+  @JS
+  func setStringAsync(content: String?, options: SetStringOptions) async throws -> Bool {
+    return try await runOnQueue {
       #if !os(macOS)
       if let content, options.localOnly || options.expiresAt != nil {
         var pasteboardOptions: [UIPasteboard.OptionsKey: Any] = [:]
@@ -50,40 +55,61 @@ public class ClipboardModule: Module {
 
       return true
     }
+  }
 
-    AsyncFunction("hasStringAsync") { () -> Bool in
+  @JS
+  func hasStringAsync() async throws -> Bool {
+    return try await runOnQueue {
       return UIPasteboard.general.hasStrings || UIPasteboard.general.hasHTML
     }
+  }
 
-    // MARK: - URLs
+  // MARK: - URLs
 
-    AsyncFunction("getUrlAsync") { () -> String? in
+  @JS
+  func getUrlAsync() async throws -> String? {
+    return try await runOnQueue {
       return UIPasteboard.general.url?.absoluteString
     }
+  }
 
-    AsyncFunction("setUrlAsync") { (url: URL) in
+  @JS
+  func setUrlAsync(url: URL) async throws {
+    try await runOnQueue {
       UIPasteboard.general.url = url
     }
+  }
 
-    AsyncFunction("hasUrlAsync") { () -> Bool in
+  @JS
+  func hasUrlAsync() async throws -> Bool {
+    return try await runOnQueue {
       return UIPasteboard.general.hasURLs
     }
+  }
 
-    // MARK: - Images
+  // MARK: - Images
 
-    AsyncFunction("setImageAsync") { (content: String, _options: SetImageOptions) in
+  @JS
+  func setImageAsync(content: String, options _: SetImageOptions) async throws {
+    try await runOnQueue {
       guard let data = Data(base64Encoded: content),
             let image = UIImage(data: data) else {
         throw InvalidImageException(content)
       }
       UIPasteboard.general.image = image
     }
+  }
 
-    AsyncFunction("hasImageAsync") { () -> Bool in
+  @JS
+  func hasImageAsync() async throws -> Bool {
+    return try await runOnQueue {
       return UIPasteboard.general.hasImages
     }
+  }
 
-    AsyncFunction("getImageAsync") { (options: GetImageOptions) -> [String: Any]? in
+  @JS
+  func getImageAsync(options: GetImageOptions) async throws -> [String: Any]? {
+    return try await runOnQueue {
       guard let image = UIPasteboard.general.image else {
         return nil
       }
@@ -101,36 +127,46 @@ public class ClipboardModule: Module {
         ]
       ]
     }
+  }
 
-    Property("isPasteButtonAvailable") { () -> Bool in
-      #if !os(macOS)
-      if #available(iOS 16.0, *) {
-        return true
-      }
-      #endif
-      return false
-    }
-
-    // MARK: - Events
-
-    Events(onClipboardChanged)
-
+  @JS
+  var isPasteButtonAvailable: Bool {
     #if !os(macOS)
-    OnStartObserving {
-      NotificationCenter.default.removeObserver(self, name: UIPasteboard.changedNotification, object: nil)
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(self.clipboardChangedListener),
-        name: UIPasteboard.changedNotification,
-        object: nil
-      )
-    }
-
-    OnStopObserving {
-      NotificationCenter.default.removeObserver(self, name: UIPasteboard.changedNotification, object: nil)
+    if #available(iOS 16.0, *) {
+      return true
     }
     #endif
+    return false
+  }
 
+  // MARK: - Events
+
+  // The explicit name keeps the event name of the JS API. Without it, the event would be `clipboardChanged`.
+  @Event("onClipboardChanged")
+  var onClipboardChanged: (ClipboardChangedEvent) -> Void
+
+  #if !os(macOS)
+  public override func didStartListening(event: String) {
+    NotificationCenter.default.removeObserver(self, name: UIPasteboard.changedNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(self.clipboardChangedListener),
+      name: UIPasteboard.changedNotification,
+      object: nil
+    )
+  }
+
+  public override func didStopListening(event: String) {
+    NotificationCenter.default.removeObserver(self, name: UIPasteboard.changedNotification, object: nil)
+  }
+
+  @objc
+  func clipboardChangedListener() {
+    onClipboardChanged(ClipboardChangedEvent(contentTypes: availableContentTypes()))
+  }
+  #endif
+
+  public func definition() -> ModuleDefinition {
     // MARK: - View
 
     #if !os(macOS)
@@ -172,14 +208,23 @@ public class ClipboardModule: Module {
     #endif
   }
 
-  #if !os(macOS)
-  @objc
-  func clipboardChangedListener() {
-    sendEvent(onClipboardChanged, [
-      "contentTypes": availableContentTypes()
-    ])
+  // MARK: - Helpers
+
+  /// Runs the work on the serial queue and returns its result. It queues the work on the JavaScript thread, before the
+  /// function suspends, so the work of two calls runs in the order in which the calls started.
+  @JavaScriptActor
+  private func runOnQueue<Result>(_ work: @escaping @Sendable () throws -> Result) async throws -> Result {
+    return try await withCheckedThrowingContinuation { continuation in
+      queue.async {
+        continuation.resume(with: Swift.Result(catching: work))
+      }
+    }
   }
-  #endif
+}
+
+@Record
+internal struct ClipboardChangedEvent {
+  var contentTypes: [String]
 }
 
 private func imageToData(_ image: UIImage, options: GetImageOptions) -> Data? {

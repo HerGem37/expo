@@ -2,6 +2,8 @@
 
 import ExpoModulesCore
 
+// Stays a `@Field` record: the DSL `imageOptions` prop of the paste button gets the value as a native dictionary, and a
+// `@Record` type converts only from JavaScript values. It still works as a `@JS` argument of `getImageAsync`.
 internal struct GetImageOptions: Record {
   @Field("format")
   var imageFormat: ImageFormat = .jpeg
@@ -24,23 +26,20 @@ internal enum ImageFormat: String, Enumerable {
   }
 }
 
-internal struct GetStringOptions: Record {
-  @Field
+@Record
+internal struct GetStringOptions {
   var preferredFormat: StringFormat = .plainText
 }
 
-internal struct SetStringOptions: Record {
-  @Field
+@Record
+internal struct SetStringOptions {
   var inputFormat: StringFormat = .plainText
-
-  @Field
   var localOnly: Bool = false
-
-  @Field
   var expiresAt: Double?
 }
 
-internal struct SetImageOptions: Record {}
+@Record
+internal struct SetImageOptions {}
 
 internal enum StringFormat: String, Enumerable {
   case plainText
